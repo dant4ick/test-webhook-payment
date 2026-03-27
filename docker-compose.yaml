@@ -1,0 +1,120 @@
+services:
+  pgsql:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER:-user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-password}
+      POSTGRES_DB: ${DB_NAME:-payment}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-user} -d ${DB_NAME:-payment}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-user}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-password}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "rabbitmq-diagnostics -q ping && rabbitmq-diagnostics -q check_port_listener 5672",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - backend
+
+  migration-runner:
+    build:
+      context: .
+    environment:
+      DB_URL_SYNC: postgresql+psycopg://${DB_USER:-user}:${DB_PASSWORD:-password}@pgsql:5432/${DB_NAME:-payment}
+    depends_on:
+      pgsql:
+        condition: service_healthy
+    command: alembic -c src/db/alembic.ini upgrade head
+    restart: "no"
+    networks:
+      - backend
+
+  api:
+    build:
+      context: .
+    environment:
+      DB_URL_ASYNC: postgresql+asyncpg://${DB_USER:-user}:${DB_PASSWORD:-password}@pgsql:5432/${DB_NAME:-payment}
+      AMQP_URL: amqp://${RABBITMQ_USER:-user}:${RABBITMQ_PASSWORD:-password}@rabbitmq:5672/
+      API_KEY: ${API_KEY:-verysecretkey}
+    depends_on:
+      pgsql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migration-runner:
+        condition: service_completed_successfully
+    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    networks:
+      - backend
+
+  producer:
+    build:
+      context: .
+    environment:
+      DB_URL_ASYNC: postgresql+asyncpg://${DB_USER:-user}:${DB_PASSWORD:-password}@pgsql:5432/${DB_NAME:-payment}
+      AMQP_URL: amqp://${RABBITMQ_USER:-user}:${RABBITMQ_PASSWORD:-password}@rabbitmq:5672/
+      AMQP_WAIT_RETRIES: ${AMQP_WAIT_RETRIES:-90}
+      AMQP_WAIT_DELAY_SECONDS: ${AMQP_WAIT_DELAY_SECONDS:-2}
+    depends_on:
+      pgsql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migration-runner:
+        condition: service_completed_successfully
+    command: >
+      sh -c "python -m src.rabbitmq.wait_for_amqp &&
+      python -m src.rabbitmq.produser.main"
+    restart: on-failure
+    networks:
+      - backend
+
+  consumer:
+    build:
+      context: .
+    environment:
+      DB_URL_ASYNC: postgresql+asyncpg://${DB_USER:-user}:${DB_PASSWORD:-password}@pgsql:5432/${DB_NAME:-payment}
+      AMQP_URL: amqp://${RABBITMQ_USER:-user}:${RABBITMQ_PASSWORD:-password}@rabbitmq:5672/
+      AMQP_WAIT_RETRIES: ${AMQP_WAIT_RETRIES:-90}
+      AMQP_WAIT_DELAY_SECONDS: ${AMQP_WAIT_DELAY_SECONDS:-2}
+    depends_on:
+      pgsql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migration-runner:
+        condition: service_completed_successfully
+    command: >
+      sh -c "python -m src.rabbitmq.wait_for_amqp &&
+      faststream run src.rabbitmq.consumer.main:app"
+    restart: on-failure
+    networks:
+      - backend
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+    driver: bridge

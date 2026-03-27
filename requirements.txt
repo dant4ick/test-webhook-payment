@@ -1,0 +1,9 @@
+alembic==1.18.4
+asyncpg==0.31.0
+fastapi==0.135.2
+faststream[rabbit,cli]==0.6.7
+httpx==0.28.1
+psycopg[binary]==3.3.3
+pydantic==2.12.5
+sqlalchemy==2.0.48
+uvicorn[standard]==0.42.0
